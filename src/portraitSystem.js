@@ -1,9 +1,10 @@
 import * as THREE from 'three';
 
-const FLOWER_COUNT = 26000;
-const BASE_FILL_COUNT = 2600;
-const CORE_COUNT = 24000;
-const SAMPLE_SIZE = 360;
+const FLOWER_COUNT = 28000;
+const BASE_FILL_COUNT = 1800;
+const EYE_DETAIL_COUNT = 3400;
+const CORE_COUNT = 25000;
+const SAMPLE_SIZE = 400;
 const PORTRAIT_CENTER_Y = 6.58;
 const PORTRAIT_SIZE = 5.05;
 
@@ -23,9 +24,10 @@ function smoothstepJS(edge0, edge1, x) {
 }
 
 /**
- * Draws an HTMLImageElement center-cropped into a square transparent canvas.
+ * Draws an HTMLImageElement center-cropped into a square transparent canvas,
+ * stretching the lifted matte black floor (44..213) to crisp natural portrait contrast.
  */
-function drawCroppedSquare(img, targetSize) {
+function drawCroppedSquare(img, targetSize, enhanceContrast = false) {
   const canvas = document.createElement('canvas');
   canvas.width = targetSize;
   canvas.height = targetSize;
@@ -39,16 +41,49 @@ function drawCroppedSquare(img, targetSize) {
   const sy = Math.max(0, (ih - side) * 0.34);
 
   ctx.drawImage(img, sx, sy, side, side, 0, 0, targetSize, targetSize);
+
+  if (enhanceContrast) {
+    const imgData = ctx.getImageData(0, 0, targetSize, targetSize);
+    const d = imgData.data;
+    const lo = 42 / 255;
+    const span = (214 - 42) / 255;
+    for (let i = 0; i < d.length; i += 4) {
+      if (d[i + 3] < 4) continue;
+      for (let c = 0; c < 3; c++) {
+        const v = Math.min(1, Math.max(0, (d[i + c] / 255 - lo) / span));
+        const curved = Math.pow(v, 1.18);
+        d[i + c] = Math.round(curved * 255);
+      }
+    }
+    ctx.putImageData(imgData, 0, 0);
+  }
+
   return { canvas, ctx };
 }
 
+/** Smooth continuous distance fields for eyes, nose, and mouth (no hard oval boundaries!) */
+function evalFeatureZones(nx, ny) {
+  const dLeftEye = Math.hypot((nx + 0.04) / 0.14, (ny + 0.32) / 0.10);
+  const dRightEye = Math.hypot((nx - 0.28) / 0.14, (ny + 0.24) / 0.10);
+  const dEye = Math.min(dLeftEye, dRightEye);
+  const dMouth = Math.hypot((nx - 0.10) / 0.19, (ny + 0.03) / 0.11);
+  const dNose = Math.hypot((nx - 0.14) / 0.11, (ny + 0.17) / 0.12);
+
+  // Smooth continuous weight in [0..1] peaking at eyes, brows, nose & lips
+  const eyeFocus = 1.0 - smoothstepJS(0.35, 1.55, dEye);
+  const mouthFocus = 1.0 - smoothstepJS(0.45, 1.45, dMouth);
+  const noseFocus = 1.0 - smoothstepJS(0.45, 1.35, dNose);
+  const featureFocus = Math.max(eyeFocus, mouthFocus, noseFocus);
+
+  return { eyeFocus, featureFocus, dEye };
+}
+
 /**
- * Samples 26,000 crystal flowers strictly across the segmented foreground cutout (alpha > 0)
- * plus a luminous floral halo around her silhouette.
+ * Samples 28,000 smooth crystal flowers across her contrast-calibrated portrait cutout.
  */
 function samplePortraitFlowers(img) {
   const rng = mulberry32(20261225);
-  const { ctx } = drawCroppedSquare(img, SAMPLE_SIZE);
+  const { ctx } = drawCroppedSquare(img, SAMPLE_SIZE, true);
   const pixels = ctx.getImageData(0, 0, SAMPLE_SIZE, SAMPLE_SIZE).data;
 
   const totalPx = SAMPLE_SIZE * SAMPLE_SIZE;
@@ -65,7 +100,9 @@ function samplePortraitFlowers(img) {
 
   const edgeMap = new Float32Array(totalPx);
   const weights = new Float32Array(totalPx);
+  const featureWeights = new Float32Array(totalPx);
   let totalWeight = 0;
+  let totalFeatureWeight = 0;
 
   for (let y = 0; y < SAMPLE_SIZE; y++) {
     const ny = (y / (SAMPLE_SIZE - 1)) * 2 - 1;
@@ -76,6 +113,7 @@ function samplePortraitFlowers(img) {
 
       if (a < 0.08) {
         weights[idx] = 0;
+        featureWeights[idx] = 0;
         continue;
       }
 
@@ -88,41 +126,45 @@ function samplePortraitFlowers(img) {
       const edge = Math.min(1, Math.hypot(gx, gy) * 6.0);
       edgeMap[idx] = edge;
 
-      // Boost density over eyes, brows, nose & smile (centered slightly upper-right on her portrait)
-      const faceCore = Math.exp(-((nx - 0.04) * (nx - 0.04) * 5.0 + (ny + 0.14) * (ny + 0.14) * 4.2));
-      const w = (0.24 + edge * 2.3 + faceCore * 2.2 + luma[idx] * 0.45) * a;
+      const { eyeFocus, featureFocus } = evalFeatureZones(nx, ny);
+      const faceCore = Math.exp(-((nx - 0.08) * (nx - 0.08) * 4.2 + (ny + 0.16) * (ny + 0.16) * 3.6));
+      const w = (0.36 + edge * 1.9 + faceCore * 1.9 + luma[idx] * 0.35) * a;
       weights[idx] = w;
       totalWeight += w;
+
+      if (featureFocus > 0.02) {
+        const fw = featureFocus * (0.4 + edge * 2.2 + (1.0 - luma[idx]) * 0.8) * (1.0 + eyeFocus * 1.5) * a;
+        featureWeights[idx] = fw;
+        totalFeatureWeight += fw;
+      } else {
+        featureWeights[idx] = 0;
+      }
     }
   }
 
   const cdf = new Float32Array(totalPx);
+  const featureCdf = new Float32Array(totalPx);
   let acc = 0;
+  let fAcc = 0;
   for (let i = 0; i < totalPx; i++) {
     acc += weights[i] / Math.max(1e-6, totalWeight);
     cdf[i] = acc;
+    fAcc += featureWeights[i] / Math.max(1e-6, totalFeatureWeight);
+    featureCdf[i] = fAcc;
   }
 
-  function pickPixelIndex() {
+  function pickIndex(table) {
     const r = rng();
     let lo = 0;
     let hi = totalPx - 1;
     while (lo < hi) {
       const mid = (lo + hi) >>> 1;
-      if (cdf[mid] < r) lo = mid + 1;
+      if (table[mid] < r) lo = mid + 1;
       else hi = mid;
     }
     return lo;
   }
 
-  const hairPalette = [
-    new THREE.Color(0xe11d74), // rich rose magenta
-    new THREE.Color(0xf43f8e), // vibrant hot pink
-    new THREE.Color(0xa855f7), // royal violet
-    new THREE.Color(0xf59e0b), // warm marigold gold
-    new THREE.Color(0xfb7185), // coral rose
-    new THREE.Color(0x6366f1), // twilight sapphire-indigo
-  ];
   const haloPalette = [
     new THREE.Color(0xf43f8e),
     new THREE.Color(0xa855f7),
@@ -143,7 +185,9 @@ function samplePortraitFlowers(img) {
 
     if (i < CORE_COUNT) {
       const isBaseUnderfill = i < BASE_FILL_COUNT;
-      const pxIdx = pickPixelIndex();
+      const isDedicatedDetail = !isBaseUnderfill && i < BASE_FILL_COUNT + EYE_DETAIL_COUNT;
+      const pxIdx = isDedicatedDetail ? pickIndex(featureCdf) : pickIndex(cdf);
+
       const px = pxIdx % SAMPLE_SIZE;
       const py = Math.floor(pxIdx / SAMPLE_SIZE);
       const u = px / (SAMPLE_SIZE - 1);
@@ -151,75 +195,65 @@ function samplePortraitFlowers(img) {
       const nx = u * 2 - 1;
       const ny = (py / (SAMPLE_SIZE - 1)) * 2 - 1;
 
-      const wx = (u - 0.5) * PORTRAIT_SIZE + (rng() - 0.5) * 0.015;
-      const wy = PORTRAIT_CENTER_Y + (v - 0.5) * PORTRAIT_SIZE + (rng() - 0.5) * 0.015;
+      const { eyeFocus, featureFocus } = evalFeatureZones(nx, ny);
+      const jitterPos = THREE.MathUtils.lerp(0.015, 0.005, featureFocus);
+      const wx = (u - 0.5) * PORTRAIT_SIZE + (rng() - 0.5) * jitterPos;
+      const wy = PORTRAIT_CENTER_Y + (v - 0.5) * PORTRAIT_SIZE + (rng() - 0.5) * jitterPos;
 
-      const edge = edgeMap[pxIdx];
       const r = pixels[pxIdx * 4] / 255;
       const g = pixels[pxIdx * 4 + 1] / 255;
       const b = pixels[pxIdx * 4 + 2] / 255;
       const a = alphaMap[pxIdx];
       const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+      const edge = edgeMap[pxIdx];
 
-      const ovalDist = Math.hypot((nx - 0.03) / 0.82, (ny + 0.05) / 0.92);
-      // Protect inner face (eyes, brows, nose, cheeks, lips) and warm skin/neck strictly in true portrait colors
-      const innerFaceDist = Math.hypot((nx - 0.05) / 0.35, (ny + 0.14) / 0.36);
-      const isWarmSkin = (r - b > 0.065) && (lum > 0.30) && (ovalDist < 0.72);
-      const faceKeep = Math.max(1.0 - smoothstepJS(0.76, 1.08, innerFaceDist), isWarmSkin ? 1.0 : 0.0);
+      const ovalDist = Math.hypot((nx - 0.05) / 0.80, (ny + 0.05) / 0.92);
+      const fullFaceOval = Math.hypot((nx - 0.08) / 0.39, (ny + 0.17) / 0.43);
+      const isWarmSkin = r - b > 0.045 && lum > 0.18 && ovalDist < 0.72;
+      const isFaceArea = fullFaceOval < 1.0 || featureFocus > 0.15 || isWarmSkin;
 
-      // Shiny mall-lit hair/shirt is cool & low-saturation (r - b < 0.06); turn all hair/shirt into lush jewel flowers
-      const isHairOrShirt = (1.0 - faceKeep) * (1.0 - smoothstepJS(0.42, 0.62, lum));
-      const outerEdgeMix = smoothstepJS(0.72, 0.98, ovalDist) * (1.0 - faceKeep);
-      const floralTintMix = Math.min(1.0, Math.max(isHairOrShirt, outerEdgeMix)) * smoothstepJS(0.15, 0.55, a);
-
-      const detailFactor = Math.min(1, edge * 1.65 + (lum < 0.32 ? 0.50 : 0.0));
       let flowerSize;
       let wz;
+      let sparkleAmt;
 
       if (isBaseUnderfill) {
-        flowerSize = 0.092 + rng() * 0.038;
-        wz = -0.16 + (rng() - 0.5) * 0.04;
+        flowerSize = THREE.MathUtils.lerp(0.072 + rng() * 0.028, 0.026, featureFocus);
+        wz = -0.18;
+        sparkleAmt = 0.0;
       } else {
-        const sizeSkin = (0.029 + (1.0 - detailFactor) * 0.018) * (0.86 + rng() * 0.28);
-        const sizeHair = 0.052 + rng() * 0.035;
-        flowerSize = THREE.MathUtils.lerp(sizeSkin, sizeHair, floralTintMix);
-        wz =
-          THREE.MathUtils.lerp(
-            0.18 * (1.0 - Math.min(1.0, ovalDist)) + detailFactor * 0.09,
-            -0.05,
-            floralTintMix
-          ) +
-          (rng() - 0.5) * 0.04;
+        // Smooth continuous size gradient from ultra-fine on eyes/lips -> medium on cheeks/hair (ZERO ring seam!)
+        const faceSize = THREE.MathUtils.lerp(0.036 + (1.0 - edge) * 0.014, 0.021 + (1.0 - edge) * 0.008, featureFocus);
+        const hairSize = 0.044 + rng() * 0.026;
+        flowerSize = isFaceArea ? faceSize * (0.90 + rng() * 0.20) : hairSize;
+        wz = isFaceArea
+          ? 0.10 + featureFocus * 0.18 + (1.0 - lum) * 0.08 * eyeFocus
+          : -0.04 + (1.0 - Math.min(1.0, ovalDist)) * 0.08;
+        sparkleAmt = isFaceArea ? 0.02 * (1.0 - featureFocus) : 0.10;
       }
 
-      // Contrast & warmth calibration: deepen dark eyes/brows/lashes & keep bright sunlit skin warm peachy-rose (never blown-out white)
-      const contrastPow = 1.28;
-      const toneGain = isBaseUnderfill ? 0.78 : 0.86;
-      const cr = Math.pow(r, contrastPow) * toneGain * 1.04;
-      const cg = Math.pow(g, contrastPow) * toneGain * 0.90;
-      const cb = Math.pow(b, contrastPow) * toneGain * 0.82;
-
-      // Subtle rose warmth on lips & cheeks
-      const isLipBand = (nx > -0.12 && nx < 0.22 && ny > -0.06 && ny < 0.14 && (r - b > 0.08));
-      const lipBoost = isLipBand ? 0.06 : 0.0;
-
-      const exactCrystal = new THREE.Color(
-        Math.min(0.95, cr + lipBoost),
-        Math.min(0.86, cg),
-        Math.min(0.80, cb)
-      );
-
-      const waveSeed = Math.sin(nx * 4.2 + ny * 3.1) * 0.5 + 0.5;
-      const pIdx = Math.min(
-        hairPalette.length - 1,
-        Math.floor((waveSeed * 0.60 + rng() * 0.40) * hairPalette.length)
-      );
-      const jewel = hairPalette[pIdx];
-      const hairFloral = new THREE.Color()
-        .copy(jewel)
-        .multiplyScalar(0.55 + Math.min(0.38, lum) * 1.25);
-
-      tmpCol.copy(exactCrystal).lerp(hairFloral, floralTintMix);
+      if (isFaceArea) {
+        // Smooth continuous curve (NO hard lum < 0.34 cliff so zero dark speckles appear on skin!)
+        const isLipBand = nx > -0.12 && nx < 0.26 && ny > -0.10 && ny < 0.08 && r - b > 0.06;
+        const lipWarmth = isLipBand ? 0.065 : 0.0;
+        const cr = Math.pow(r, 1.08) * 0.98 * 1.03 + lipWarmth;
+        const cg = Math.pow(g, 1.08) * 0.98 * 0.92;
+        const cb = Math.pow(b, 1.08) * 0.98 * 0.85;
+        tmpCol.setRGB(Math.min(0.95, cr), Math.min(0.86, cg), Math.min(0.80, cb));
+      } else {
+        // Rich true obsidian-black hair & black top (darker so blacks look truly black!) + caramel strap
+        const isBrownStrap = r - b > 0.07 && r > 0.16 && ny > 0.08;
+        if (isBrownStrap) {
+          tmpCol.setRGB(Math.min(0.88, r * 0.95), Math.min(0.82, g * 0.84), Math.min(0.72, b * 0.72));
+        } else {
+          const edgeRim = smoothstepJS(0.65, 0.98, ovalDist) * smoothstepJS(0.15, 0.65, a);
+          const hairTone = Math.pow(lum, 1.35) * 0.24;
+          tmpCol.setRGB(
+            0.015 + hairTone + edgeRim * 0.08,
+            0.014 + hairTone + edgeRim * 0.05,
+            0.020 + hairTone + edgeRim * 0.09
+          );
+        }
+      }
 
       items[i] = {
         gx,
@@ -235,14 +269,15 @@ function samplePortraitFlowers(img) {
         spriteIdx: isBaseUnderfill ? 8 + Math.floor(rng() * 4) : Math.floor(rng() * 16),
         seed: rng(),
         radial: Math.min(1.5, ovalDist),
+        sparkle: sparkleAmt,
       };
     } else {
-      // 2,000 drifting crystal blossoms framing the portrait silhouette
+      // 3,000 colorful crystal blossoms framing the outside of her black hair & shoulders
       const ang = rng() * Math.PI * 2;
-      const rNorm = 0.90 + rng() * 0.50;
-      const wx = Math.cos(ang) * (PORTRAIT_SIZE * 0.46 * rNorm);
-      const wy = PORTRAIT_CENTER_Y + Math.sin(ang) * (PORTRAIT_SIZE * 0.50 * rNorm);
-      const wz = -0.24 + (rng() - 0.5) * 0.45;
+      const rNorm = 0.93 + rng() * 0.46;
+      const wx = Math.cos(ang) * (PORTRAIT_SIZE * 0.47 * rNorm);
+      const wy = PORTRAIT_CENTER_Y + Math.sin(ang) * (PORTRAIT_SIZE * 0.51 * rNorm);
+      const wz = -0.22 + (rng() - 0.5) * 0.42;
 
       const hCol = haloPalette[Math.floor(rng() * haloPalette.length)];
       items[i] = {
@@ -252,13 +287,14 @@ function samplePortraitFlowers(img) {
         wx,
         wy,
         wz,
-        r: hCol.r * (0.72 + rng() * 0.35),
-        g: hCol.g * (0.72 + rng() * 0.35),
-        b: hCol.b * (0.72 + rng() * 0.35),
-        size: 0.056 + rng() * 0.052,
+        r: hCol.r * (0.72 + rng() * 0.32),
+        g: hCol.g * (0.72 + rng() * 0.32),
+        b: hCol.b * (0.72 + rng() * 0.32),
+        size: 0.052 + rng() * 0.048,
         spriteIdx: Math.floor(rng() * 16),
         seed: rng(),
         radial: 1.0 + rng() * 0.4,
+        sparkle: 0.45,
       };
     }
   }
@@ -269,6 +305,7 @@ function samplePortraitFlowers(img) {
   const aPortraitPos = new Float32Array(FLOWER_COUNT * 3);
   const aColor = new Float32Array(FLOWER_COUNT * 3);
   const aMeta = new Float32Array(FLOWER_COUNT * 4);
+  const aSparkle = new Float32Array(FLOWER_COUNT);
 
   for (let i = 0; i < FLOWER_COUNT; i++) {
     const it = items[i];
@@ -288,15 +325,52 @@ function samplePortraitFlowers(img) {
     aMeta[i * 4 + 1] = it.spriteIdx;
     aMeta[i * 4 + 2] = it.seed;
     aMeta[i * 4 + 3] = it.radial;
+
+    aSparkle[i] = it.sparkle;
   }
 
-  return { aGardenPos, aPortraitPos, aColor, aMeta };
+  return { aGardenPos, aPortraitPos, aColor, aMeta, aSparkle };
 }
 
-export function createPortraitSystem(microFlowerAtlas) {
+export function createPortraitSystem(microFlowerAtlas, glowTex) {
   const group = new THREE.Group();
 
-  // 1. Soft 28x28 warm floral under-bed strictly masked to the foreground alpha cutout
+  // 0. Subtle moonlit perimeter glow behind her silhouette so black hair & black shirt remain distinct from starry void
+  const backdropGeo = new THREE.PlaneGeometry(PORTRAIT_SIZE * 1.55, PORTRAIT_SIZE * 1.55);
+  const backdropMat = new THREE.ShaderMaterial({
+    uniforms: {
+      uTex: { value: glowTex },
+      uPortraitForm: { value: 0 },
+    },
+    vertexShader: /* glsl */ `
+      varying vec2 vUv;
+      void main() {
+        vUv = uv;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform sampler2D uTex;
+      uniform float uPortraitForm;
+      varying vec2 vUv;
+      void main() {
+        float fade = smoothstep(0.50, 1.0, uPortraitForm) * 0.36;
+        if (fade < 0.01) discard;
+        vec4 g = texture2D(uTex, vUv);
+        float dist = length(vUv - 0.5) * 2.0;
+        float outerRing = smoothstep(0.32, 0.72, dist);
+        gl_FragColor = vec4(vec3(0.28, 0.25, 0.44), g.a * outerRing * fade);
+      }
+    `,
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+  });
+  const backdropMesh = new THREE.Mesh(backdropGeo, backdropMat);
+  backdropMesh.position.set(0, PORTRAIT_CENTER_Y, -0.35);
+  group.add(backdropMesh);
+
+  // 1. High-clarity 300x300 calibrated structural under-layer so sub-petal crevices show true skin/hair/eye tones
   const underGeo = new THREE.PlaneGeometry(PORTRAIT_SIZE, PORTRAIT_SIZE);
   const underMat = new THREE.ShaderMaterial({
     uniforms: {
@@ -318,13 +392,12 @@ export function createPortraitSystem(microFlowerAtlas) {
       varying vec2 vUv;
 
       void main() {
-        float fade = smoothstep(0.68, 1.0, uPortraitForm) * 0.60;
+        float fade = smoothstep(0.58, 1.0, uPortraitForm) * 0.98;
         if (fade < 0.01) discard;
         vec4 col = texture2D(uBlurTex, vUv);
         float a = col.a * fade;
         if (a < 0.02) discard;
-        vec3 warm = col.rgb * vec3(0.92, 0.78, 0.74);
-        gl_FragColor = vec4(warm, a);
+        gl_FragColor = vec4(col.rgb * vec3(0.96, 0.90, 0.88), a);
       }
     `,
     transparent: true,
@@ -336,7 +409,8 @@ export function createPortraitSystem(microFlowerAtlas) {
   underMesh.position.set(0, PORTRAIT_CENTER_Y, -0.24);
   group.add(underMesh);
 
-  // 2. 26,000 tiny crystal flowers rising in a swirling upward vortex -> portrait
+  // 2. 28,000 tiny crystal flowers sorted back-to-front with silky alpha blending (depthWrite: false)
+  //    Eliminates depth-buffer cutout cracks while letting crisp foreground eye & petal details blend smoothly
   const baseQuad = new THREE.PlaneGeometry(1, 1);
   const flowerGeo = new THREE.InstancedBufferGeometry();
   flowerGeo.index = baseQuad.index;
@@ -348,11 +422,13 @@ export function createPortraitSystem(microFlowerAtlas) {
   const portraitPosAttr = new THREE.InstancedBufferAttribute(new Float32Array(FLOWER_COUNT * 3), 3);
   const colorAttr = new THREE.InstancedBufferAttribute(new Float32Array(FLOWER_COUNT * 3), 3);
   const metaAttr = new THREE.InstancedBufferAttribute(new Float32Array(FLOWER_COUNT * 4), 4);
+  const sparkleAttr = new THREE.InstancedBufferAttribute(new Float32Array(FLOWER_COUNT), 1);
 
   flowerGeo.setAttribute('aGardenPos', gardenPosAttr);
   flowerGeo.setAttribute('aPortraitPos', portraitPosAttr);
   flowerGeo.setAttribute('aColor', colorAttr);
   flowerGeo.setAttribute('aMeta', metaAttr);
+  flowerGeo.setAttribute('aSparkle', sparkleAttr);
 
   const flowerMat = new THREE.ShaderMaterial({
     uniforms: {
@@ -366,6 +442,7 @@ export function createPortraitSystem(microFlowerAtlas) {
       attribute vec3 aPortraitPos;
       attribute vec3 aColor;
       attribute vec4 aMeta;
+      attribute float aSparkle;
 
       uniform float uTime;
       uniform float uVortexLift;
@@ -409,7 +486,7 @@ export function createPortraitSystem(microFlowerAtlas) {
         float msn = sin(midSwirl);
 
         vec3 targetPos = aPortraitPos;
-        float wave = sin(uTime * 1.45 + targetPos.x * 1.15 + targetPos.y * 0.9 + seed * 3.0) * 0.044 * tForm;
+        float wave = sin(uTime * 1.45 + targetPos.x * 1.15 + targetPos.y * 0.9) * 0.038 * tForm;
         targetPos.z += wave;
         float outerDrift = smoothstep(0.85, 1.35, radialNorm) * tForm;
         targetPos.x += sin(uTime * 0.9 + seed * 14.0) * 0.09 * outerDrift;
@@ -437,10 +514,10 @@ export function createPortraitSystem(microFlowerAtlas) {
         gl_Position = projectionMatrix * viewMatrix * vec4(worldPos, 1.0);
 
         float glint = pow(0.5 + 0.5 * sin(uTime * 3.6 + seed * 38.0 + pos.x * 1.4), 8.0);
-        float shimmer = 0.92 + 0.08 * sin(uTime * 2.6 + seed * 24.0);
+        float shimmer = 0.95 + 0.05 * sin(uTime * 2.6 + seed * 24.0);
         vAlpha = smoothstep(0.02, 0.22, tLift);
         vColor = aColor * shimmer;
-        vSparkle = glint * (0.10 + 0.35 * (1.0 - tForm));
+        vSparkle = glint * (aSparkle + 0.28 * (1.0 - tForm));
       }
     `,
     fragmentShader: /* glsl */ `
@@ -453,15 +530,15 @@ export function createPortraitSystem(microFlowerAtlas) {
       void main() {
         vec4 tex = texture2D(uAtlas, vUv);
         float a = tex.a * vAlpha;
-        if (a < 0.14) discard;
+        if (a < 0.04) discard;
         float lumTex = dot(tex.rgb, vec3(0.333));
         float crystalEdge = smoothstep(0.84, 0.99, lumTex);
-        vec3 col = tex.rgb * vColor * (1.0 + crystalEdge * 0.14) + vec3(1.0, 0.94, 0.98) * (vSparkle * crystalEdge);
+        vec3 col = tex.rgb * vColor * (1.0 + crystalEdge * 0.06) + vec3(1.0, 0.94, 0.98) * (vSparkle * crystalEdge);
         gl_FragColor = vec4(col, a);
       }
     `,
     transparent: true,
-    depthWrite: true,
+    depthWrite: false,
     depthTest: true,
     side: THREE.DoubleSide,
   });
@@ -478,13 +555,15 @@ export function createPortraitSystem(microFlowerAtlas) {
     portraitPosAttr.array.set(sampled.aPortraitPos);
     colorAttr.array.set(sampled.aColor);
     metaAttr.array.set(sampled.aMeta);
+    sparkleAttr.array.set(sampled.aSparkle);
 
     gardenPosAttr.needsUpdate = true;
     portraitPosAttr.needsUpdate = true;
     colorAttr.needsUpdate = true;
     metaAttr.needsUpdate = true;
+    sparkleAttr.needsUpdate = true;
 
-    const { canvas } = drawCroppedSquare(img, 28);
+    const { canvas } = drawCroppedSquare(img, 300, true);
     const blurTex = new THREE.CanvasTexture(canvas);
     blurTex.colorSpace = THREE.SRGBColorSpace;
     blurTex.minFilter = THREE.LinearFilter;
@@ -496,5 +575,5 @@ export function createPortraitSystem(microFlowerAtlas) {
     underMat.uniforms.uBlurTex.value = blurTex;
   }
 
-  return { group, flowerMat, underMat, setPortraitImage };
+  return { group, flowerMat, underMat, backdropMat, setPortraitImage };
 }

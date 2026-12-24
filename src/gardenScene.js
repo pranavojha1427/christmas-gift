@@ -636,10 +636,12 @@ export function createCrystalStardust(glowTex) {
         gl_Position = projectionMatrix * mvPos;
         gl_PointSize = clamp((size * 220.0) / max(1.0, -mvPos.z), 1.5, 20.0);
 
+        float centerDist = length(p.xy - vec2(0.0, 6.58));
+        float faceClear = smoothstep(2.15, 3.65, centerDist);
         float twinkle = 0.45 + 0.55 * sin(uTime * 4.2 + phase * 3.0);
         float yEdge = smoothstep(0.0, 1.8, yWrap) * (1.0 - smoothstep(11.5, 14.0, yWrap));
         vColor = aColor * (1.15 + 0.45 * riseSpeed * 0.2);
-        vAlpha = twinkle * yEdge * 0.85;
+        vAlpha = twinkle * yEdge * mix(1.0, faceClear, smoothstep(0.4, 0.9, uVortexLift)) * 0.85;
       }
     `,
     fragmentShader: /* glsl */ `
@@ -716,11 +718,11 @@ export function createSnowfall(glowTex) {
         gl_Position = projectionMatrix * mvPos;
         gl_PointSize = clamp((size * 210.0) / max(1.0, -mvPos.z), 2.0, 22.0);
 
-        // Soften snowflakes slightly directly over her central face while keeping rich snowfall all around
+        // Keep snow completely clear of her face & eyes so features stay sharp
         float centerDist = length(p.xy - vec2(0.0, 6.58));
-        float faceClear = mix(0.32, 0.92, smoothstep(1.4, 3.4, centerDist));
+        float faceClear = smoothstep(2.25, 3.85, centerDist);
         float edgeFade = smoothstep(-1.0, 1.2, yPos) * (1.0 - smoothstep(12.5, 15.0, yPos));
-        vAlpha = uSnowFade * faceClear * edgeFade * (0.55 + 0.40 * seed);
+        vAlpha = uSnowFade * faceClear * edgeFade * (0.58 + 0.38 * seed);
       }
     `,
     fragmentShader: /* glsl */ `

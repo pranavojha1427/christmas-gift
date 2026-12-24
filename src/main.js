@@ -76,7 +76,7 @@ scene.add(stardust.points);
 const snowfall = createSnowfall(glowTex);
 scene.add(snowfall.points);
 
-const portrait = createPortraitSystem(microFlowerAtlas);
+const portrait = createPortraitSystem(microFlowerAtlas, glowTex);
 scene.add(portrait.group);
 
 // Luminous crystal bloom post-processing
@@ -185,6 +185,7 @@ function animate(now) {
   portrait.flowerMat.uniforms.uPortraitForm.value = state.portraitForm;
   portrait.underMat.uniforms.uTime.value = elapsed;
   portrait.underMat.uniforms.uPortraitForm.value = state.portraitForm;
+  portrait.backdropMat.uniforms.uPortraitForm.value = state.portraitForm;
 
   if (state.showIntroCaption !== lastIntroVisible) {
     introCaptionEl.classList.toggle('is-visible', state.showIntroCaption);
