@@ -1,9 +1,9 @@
 import * as THREE from 'three';
 
-const FLOWER_COUNT = 28000;
+const FLOWER_COUNT = 32000;
 const BASE_FILL_COUNT = 1800;
 const EYE_DETAIL_COUNT = 3400;
-const CORE_COUNT = 25000;
+const CORE_COUNT = 24000;
 const SAMPLE_SIZE = 400;
 const PORTRAIT_CENTER_Y = 6.58;
 const PORTRAIT_SIZE = 5.05;
@@ -101,8 +101,10 @@ function samplePortraitFlowers(img) {
   const edgeMap = new Float32Array(totalPx);
   const weights = new Float32Array(totalPx);
   const featureWeights = new Float32Array(totalPx);
+  const gapWeights = new Float32Array(totalPx);
   let totalWeight = 0;
   let totalFeatureWeight = 0;
+  let totalGapWeight = 0;
 
   for (let y = 0; y < SAMPLE_SIZE; y++) {
     const ny = (y / (SAMPLE_SIZE - 1)) * 2 - 1;
@@ -110,6 +112,18 @@ function samplePortraitFlowers(img) {
       const nx = (x / (SAMPLE_SIZE - 1)) * 2 - 1;
       const idx = y * SAMPLE_SIZE + x;
       const a = alphaMap[idx];
+
+      // Weight exterior empty background ring right around her head/hair/shoulders (a < 0.25)
+      // so zero dark empty gap remains between her hair and the outer wreath
+      const ovalDist = Math.hypot((nx - 0.01) / 0.94, (ny + 0.02) / 0.96);
+      if (a < 0.28 && ovalDist < 1.06) {
+        // Higher density hugging close around her hair & shoulders, tapering gracefully outward
+        const ringMask = 1.0 - smoothstepJS(0.72, 1.06, ovalDist);
+        gapWeights[idx] = (0.18 + ringMask * 0.82) * (1.0 - a * 1.5);
+        totalGapWeight += gapWeights[idx];
+      } else {
+        gapWeights[idx] = 0;
+      }
 
       if (a < 0.08) {
         weights[idx] = 0;
@@ -144,13 +158,17 @@ function samplePortraitFlowers(img) {
 
   const cdf = new Float32Array(totalPx);
   const featureCdf = new Float32Array(totalPx);
+  const gapCdf = new Float32Array(totalPx);
   let acc = 0;
   let fAcc = 0;
+  let gAcc = 0;
   for (let i = 0; i < totalPx; i++) {
     acc += weights[i] / Math.max(1e-6, totalWeight);
     cdf[i] = acc;
     fAcc += featureWeights[i] / Math.max(1e-6, totalFeatureWeight);
     featureCdf[i] = fAcc;
+    gAcc += gapWeights[i] / Math.max(1e-6, totalGapWeight);
+    gapCdf[i] = gAcc;
   }
 
   function pickIndex(table) {
@@ -166,11 +184,12 @@ function samplePortraitFlowers(img) {
   }
 
   const haloPalette = [
-    new THREE.Color(0xf43f8e),
-    new THREE.Color(0xa855f7),
-    new THREE.Color(0xfbbf24),
-    new THREE.Color(0xf472b6),
-    new THREE.Color(0x60a5fa),
+    new THREE.Color(0xf43f8e), // crystal rose magenta
+    new THREE.Color(0xc084fc), // diamond amethyst
+    new THREE.Color(0xfbbf24), // warm topaz gold
+    new THREE.Color(0xf9a8d4), // pink tourmaline
+    new THREE.Color(0x67e8f9), // icy aquamarine
+    new THREE.Color(0xfef3c7), // opal champagne
   ];
 
   const items = new Array(FLOWER_COUNT);
@@ -223,12 +242,12 @@ function samplePortraitFlowers(img) {
       } else {
         // Smooth continuous size gradient from ultra-fine on eyes/lips -> medium on cheeks/hair (ZERO ring seam!)
         const faceSize = THREE.MathUtils.lerp(0.036 + (1.0 - edge) * 0.014, 0.021 + (1.0 - edge) * 0.008, featureFocus);
-        const hairSize = 0.044 + rng() * 0.026;
+        const hairSize = 0.048 + rng() * 0.030;
         flowerSize = isFaceArea ? faceSize * (0.90 + rng() * 0.20) : hairSize;
         wz = isFaceArea
           ? 0.10 + featureFocus * 0.18 + (1.0 - lum) * 0.08 * eyeFocus
           : -0.04 + (1.0 - Math.min(1.0, ovalDist)) * 0.08;
-        sparkleAmt = isFaceArea ? 0.02 * (1.0 - featureFocus) : 0.10;
+        sparkleAmt = isFaceArea ? 0.02 * (1.0 - featureFocus) : 0.22;
       }
 
       if (isFaceArea) {
@@ -271,15 +290,26 @@ function samplePortraitFlowers(img) {
         radial: Math.min(1.5, ovalDist),
         sparkle: sparkleAmt,
       };
-    } else {
-      // 3,000 colorful crystal blossoms framing the outside of her black hair & shoulders
-      const ang = rng() * Math.PI * 2;
-      const rNorm = 0.93 + rng() * 0.46;
-      const wx = Math.cos(ang) * (PORTRAIT_SIZE * 0.47 * rNorm);
-      const wy = PORTRAIT_CENTER_Y + Math.sin(ang) * (PORTRAIT_SIZE * 0.51 * rNorm);
-      const wz = -0.22 + (rng() - 0.5) * 0.42;
+    } else if (i < CORE_COUNT + 5600) {
+      // 5,600 multi-scale crystal flowers filling the ENTIRE dark gap right up against her hair & shoulders!
+      const pxIdx = pickIndex(gapCdf);
+      const px = pxIdx % SAMPLE_SIZE;
+      const py = Math.floor(pxIdx / SAMPLE_SIZE);
+      const u = px / (SAMPLE_SIZE - 1);
+      const v = 1.0 - py / (SAMPLE_SIZE - 1);
+      const nx = u * 2 - 1;
+      const ny = (py / (SAMPLE_SIZE - 1)) * 2 - 1;
+
+      const wx = (u - 0.5) * PORTRAIT_SIZE + (rng() - 0.5) * 0.05;
+      const wy = PORTRAIT_CENTER_Y + (v - 0.5) * PORTRAIT_SIZE + (rng() - 0.5) * 0.05;
+      const ovalDist = Math.hypot((nx - 0.01) / 0.94, (ny + 0.02) / 0.96);
+      const wz = -0.14 - ovalDist * 0.16 + (rng() - 0.5) * 0.08;
 
       const hCol = haloPalette[Math.floor(rng() * haloPalette.length)];
+      // Mix of delicate small crystal blossoms (0.055..0.095) and visible faceted hero crystals (0.11..0.16)
+      const isHeroCrystal = rng() < 0.24;
+      const fSize = isHeroCrystal ? 0.108 + rng() * 0.056 : 0.055 + rng() * 0.044;
+      const tone = 0.72 + rng() * 0.34;
       items[i] = {
         gx,
         gy,
@@ -287,14 +317,40 @@ function samplePortraitFlowers(img) {
         wx,
         wy,
         wz,
-        r: hCol.r * (0.72 + rng() * 0.32),
-        g: hCol.g * (0.72 + rng() * 0.32),
-        b: hCol.b * (0.72 + rng() * 0.32),
-        size: 0.052 + rng() * 0.048,
+        r: hCol.r * tone,
+        g: hCol.g * tone,
+        b: hCol.b * tone,
+        size: fSize,
+        spriteIdx: Math.floor(rng() * 16),
+        seed: rng(),
+        radial: 0.7 + ovalDist * 0.4,
+        sparkle: 0.65,
+      };
+    } else {
+      // 2,400 outer floating crystal blossoms framing the starry wreath perimeter
+      const ang = rng() * Math.PI * 2;
+      const rNorm = 0.96 + rng() * 0.48;
+      const wx = Math.cos(ang) * (PORTRAIT_SIZE * 0.47 * rNorm);
+      const wy = PORTRAIT_CENTER_Y + Math.sin(ang) * (PORTRAIT_SIZE * 0.51 * rNorm);
+      const wz = -0.26 + (rng() - 0.5) * 0.42;
+
+      const hCol = haloPalette[Math.floor(rng() * haloPalette.length)];
+      const isHeroCrystal = rng() < 0.26;
+      items[i] = {
+        gx,
+        gy,
+        gz,
+        wx,
+        wy,
+        wz,
+        r: hCol.r * (0.76 + rng() * 0.32),
+        g: hCol.g * (0.76 + rng() * 0.32),
+        b: hCol.b * (0.76 + rng() * 0.32),
+        size: isHeroCrystal ? 0.115 + rng() * 0.058 : 0.056 + rng() * 0.048,
         spriteIdx: Math.floor(rng() * 16),
         seed: rng(),
         radial: 1.0 + rng() * 0.4,
-        sparkle: 0.45,
+        sparkle: 0.75,
       };
     }
   }
@@ -513,11 +569,12 @@ export function createPortraitSystem(microFlowerAtlas, glowTex) {
 
         gl_Position = projectionMatrix * viewMatrix * vec4(worldPos, 1.0);
 
-        float glint = pow(0.5 + 0.5 * sin(uTime * 3.6 + seed * 38.0 + pos.x * 1.4), 8.0);
-        float shimmer = 0.95 + 0.05 * sin(uTime * 2.6 + seed * 24.0);
+        // Diamond prism glint + subtle iridescent prismatic refraction across crystal edges
+        float glint = pow(0.5 + 0.5 * sin(uTime * 4.4 + seed * 52.0 + pos.x * 2.0 + pos.y * 1.6), 10.0);
+        float shimmer = 0.95 + 0.08 * sin(uTime * 2.8 + seed * 24.0);
         vAlpha = smoothstep(0.02, 0.22, tLift);
         vColor = aColor * shimmer;
-        vSparkle = glint * (aSparkle + 0.28 * (1.0 - tForm));
+        vSparkle = glint * (aSparkle + 0.32 * (1.0 - tForm));
       }
     `,
     fragmentShader: /* glsl */ `
@@ -532,8 +589,10 @@ export function createPortraitSystem(microFlowerAtlas, glowTex) {
         float a = tex.a * vAlpha;
         if (a < 0.04) discard;
         float lumTex = dot(tex.rgb, vec3(0.333));
-        float crystalEdge = smoothstep(0.84, 0.99, lumTex);
-        vec3 col = tex.rgb * vColor * (1.0 + crystalEdge * 0.06) + vec3(1.0, 0.94, 0.98) * (vSparkle * crystalEdge);
+        float crystalFacet = smoothstep(0.82, 0.99, lumTex);
+        // Prismatic crystal highlight + diamond center sparkle
+        vec3 prismTint = vec3(1.0, 0.96, 1.0) * (crystalFacet * 0.16);
+        vec3 col = tex.rgb * vColor * (1.0 + crystalFacet * 0.18) + prismTint * vSparkle + vec3(1.0, 0.94, 0.98) * (vSparkle * 1.15 * crystalFacet);
         gl_FragColor = vec4(col, a);
       }
     `,

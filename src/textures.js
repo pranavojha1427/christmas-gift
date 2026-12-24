@@ -197,20 +197,52 @@ export function buildFlowerAtlas() {
 }
 
 /**
- * Generates a 2048x2048 4x4 atlas of 16 crystal-faceted micro-flowers:
- * translucent inner gradient + crisp bright crystal rim highlights + glowing diamond stamen core.
+ * Generates a 2048x2048 4x4 atlas of 16 diamond-faceted crystal flowers:
+ * split left/right crystal prism facets, razor-sharp specular center ridges,
+ * luminous translucent petal rims, and starlight diamond stamen cores.
  */
 export function buildMicroFlowerAtlas() {
   const size = 2048;
   const cols = 4;
   const cell = size / cols;
-  const r = cell * 0.44;
+  const r = cell * 0.45;
 
   const canvas = document.createElement('canvas');
   canvas.width = size;
   canvas.height = size;
   const ctx = canvas.getContext('2d');
   ctx.clearRect(0, 0, size, size);
+
+  function drawCrystalStarCore(cx, cy, coreR) {
+    ctx.save();
+    ctx.translate(cx, cy);
+
+    // Outer diamond refraction halo
+    const glow = ctx.createRadialGradient(0, 0, 1, 0, 0, coreR * 1.45);
+    glow.addColorStop(0, 'rgba(255, 255, 255, 1.0)');
+    glow.addColorStop(0.45, 'rgba(255, 248, 255, 0.92)');
+    glow.addColorStop(0.82, 'rgba(230, 238, 255, 0.45)');
+    glow.addColorStop(1, 'rgba(255, 255, 255, 0.0)');
+    ctx.fillStyle = glow;
+    ctx.beginPath();
+    ctx.arc(0, 0, coreR * 1.45, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 4-point diamond star glint inside flower center
+    ctx.fillStyle = 'rgba(255, 255, 255, 1.0)';
+    ctx.beginPath();
+    for (let i = 0; i < 8; i++) {
+      const a = (i * Math.PI) / 4;
+      const rad = i % 2 === 0 ? coreR * 1.15 : coreR * 0.28;
+      const px = Math.cos(a) * rad;
+      const py = Math.sin(a) * rad;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
 
   function drawCrystalBlossom(cx, cy, petalCount, roundness, notch, hasInnerRing) {
     ctx.save();
@@ -223,37 +255,65 @@ export function buildMicroFlowerAtlas() {
 
       const pLen = r * 0.94;
       const pWid = r * roundness;
-      // Glassy crystal gradient: rich translucent core -> luminous bright specular outer edge
-      const grad = ctx.createLinearGradient(0, r * 0.04, 0, pLen);
-      grad.addColorStop(0, 'rgba(200, 192, 208, 0.92)');
-      grad.addColorStop(0.45, 'rgba(244, 240, 248, 0.98)');
-      grad.addColorStop(0.84, 'rgba(255, 255, 255, 1.0)');
-      grad.addColorStop(1, 'rgba(255, 252, 255, 0.88)');
 
-      ctx.fillStyle = grad;
+      // Left facet (bright specular crystal refraction)
+      const gLeft = ctx.createLinearGradient(-pWid * 0.5, r * 0.05, 0, pLen);
+      gLeft.addColorStop(0, 'rgba(225, 230, 255, 0.85)');
+      gLeft.addColorStop(0.45, 'rgba(255, 255, 255, 0.96)');
+      gLeft.addColorStop(0.92, 'rgba(255, 255, 255, 1.0)');
+      ctx.fillStyle = gLeft;
       ctx.beginPath();
       ctx.moveTo(0, r * 0.04);
       if (notch) {
-        ctx.bezierCurveTo(pWid * 0.95, pLen * 0.35, pWid * 1.05, pLen * 0.88, pWid * 0.24, pLen * 0.96);
-        ctx.quadraticCurveTo(0, pLen * 0.78, -pWid * 0.24, pLen * 0.96);
-        ctx.bezierCurveTo(-pWid * 1.05, pLen * 0.88, -pWid * 0.95, pLen * 0.35, 0, r * 0.04);
+        ctx.bezierCurveTo(-pWid * 0.96, pLen * 0.32, -pWid * 1.06, pLen * 0.86, -pWid * 0.25, pLen * 0.96);
+        ctx.lineTo(0, pLen * 0.78);
       } else {
-        ctx.bezierCurveTo(pWid, pLen * 0.35, pWid * 0.92, pLen * 0.92, 0, pLen);
-        ctx.bezierCurveTo(-pWid * 0.92, pLen * 0.92, -pWid, pLen * 0.35, 0, r * 0.04);
+        ctx.bezierCurveTo(-pWid * 0.98, pLen * 0.34, -pWid * 0.94, pLen * 0.88, 0, pLen);
       }
+      ctx.closePath();
       ctx.fill();
 
-      // Crystal facet rim sparkle + delicate center rib highlight
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.65)';
-      ctx.lineWidth = 2.4;
+      // Right facet (deeper translucent crystal shadow -> sharp icy tip highlight)
+      const gRight = ctx.createLinearGradient(0, r * 0.05, pWid * 0.7, pLen);
+      gRight.addColorStop(0, 'rgba(155, 150, 185, 0.78)');
+      gRight.addColorStop(0.55, 'rgba(218, 220, 240, 0.88)');
+      gRight.addColorStop(0.92, 'rgba(255, 255, 255, 0.98)');
+      ctx.fillStyle = gRight;
+      ctx.beginPath();
+      ctx.moveTo(0, r * 0.04);
+      if (notch) {
+        ctx.bezierCurveTo(pWid * 0.96, pLen * 0.32, pWid * 1.06, pLen * 0.86, pWid * 0.25, pLen * 0.96);
+        ctx.lineTo(0, pLen * 0.78);
+      } else {
+        ctx.bezierCurveTo(pWid * 0.98, pLen * 0.34, pWid * 0.94, pLen * 0.88, 0, pLen);
+      }
+      ctx.closePath();
+      ctx.fill();
+
+      // Crisp specular crystal edge outline around entire petal
+      ctx.beginPath();
+      ctx.moveTo(0, r * 0.04);
+      if (notch) {
+        ctx.bezierCurveTo(pWid * 0.96, pLen * 0.32, pWid * 1.06, pLen * 0.86, pWid * 0.25, pLen * 0.96);
+        ctx.lineTo(0, pLen * 0.78);
+        ctx.lineTo(-pWid * 0.25, pLen * 0.96);
+        ctx.bezierCurveTo(-pWid * 1.06, pLen * 0.86, -pWid * 0.96, pLen * 0.32, 0, r * 0.04);
+      } else {
+        ctx.bezierCurveTo(pWid * 0.98, pLen * 0.34, pWid * 0.94, pLen * 0.88, 0, pLen);
+        ctx.bezierCurveTo(-pWid * 0.94, pLen * 0.88, -pWid * 0.98, pLen * 0.34, 0, r * 0.04);
+      }
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.88)';
+      ctx.lineWidth = 3.2;
       ctx.stroke();
 
+      // Razor-sharp center facet keel highlight
       ctx.beginPath();
-      ctx.moveTo(0, r * 0.14);
-      ctx.lineTo(0, pLen * 0.72);
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.38)';
-      ctx.lineWidth = 2;
+      ctx.moveTo(0, r * 0.12);
+      ctx.lineTo(0, notch ? pLen * 0.78 : pLen * 0.96);
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.92)';
+      ctx.lineWidth = 2.6;
       ctx.stroke();
+
       ctx.restore();
     }
 
@@ -265,33 +325,23 @@ export function buildMicroFlowerAtlas() {
         const pLen = r * 0.60;
         const pWid = r * roundness * 0.76;
         const g2 = ctx.createLinearGradient(0, r * 0.04, 0, pLen);
-        g2.addColorStop(0, 'rgba(218, 212, 224, 0.95)');
-        g2.addColorStop(0.75, 'rgba(255, 255, 255, 1.0)');
-        g2.addColorStop(1, 'rgba(255, 255, 255, 0.94)');
+        g2.addColorStop(0, 'rgba(195, 195, 225, 0.86)');
+        g2.addColorStop(0.65, 'rgba(248, 250, 255, 0.96)');
+        g2.addColorStop(1, 'rgba(255, 255, 255, 1.0)');
         ctx.fillStyle = g2;
         ctx.beginPath();
         ctx.moveTo(0, r * 0.04);
         ctx.bezierCurveTo(pWid, pLen * 0.35, pWid * 0.85, pLen * 0.9, 0, pLen);
         ctx.bezierCurveTo(-pWid * 0.85, pLen * 0.9, -pWid, pLen * 0.35, 0, r * 0.04);
         ctx.fill();
-        ctx.strokeStyle = 'rgba(255, 255, 255, 0.55)';
-        ctx.lineWidth = 1.8;
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.82)';
+        ctx.lineWidth = 2.4;
         ctx.stroke();
         ctx.restore();
       }
     }
 
-    // Diamond-sparkle core at flower center
-    const cGrad = ctx.createRadialGradient(0, 0, 1, 0, 0, r * 0.22);
-    cGrad.addColorStop(0, 'rgba(255, 255, 255, 1.0)');
-    cGrad.addColorStop(0.45, 'rgba(255, 245, 232, 0.98)');
-    cGrad.addColorStop(0.82, 'rgba(225, 210, 218, 0.92)');
-    cGrad.addColorStop(1, 'rgba(200, 188, 198, 0.0)');
-    ctx.fillStyle = cGrad;
-    ctx.beginPath();
-    ctx.arc(0, 0, r * 0.22, 0, Math.PI * 2);
-    ctx.fill();
-
+    drawCrystalStarCore(0, 0, r * 0.21);
     ctx.restore();
   }
 
@@ -306,24 +356,22 @@ export function buildMicroFlowerAtlas() {
         const a = (i / count) * Math.PI * 2 + layer * 0.55;
         const px = Math.cos(a) * rad * 0.55;
         const py = Math.sin(a) * rad * 0.55;
-        const g = ctx.createRadialGradient(px, py - pSize * 0.2, 2, px, py, pSize);
+        const g = ctx.createRadialGradient(px - pSize * 0.22, py - pSize * 0.25, 2, px, py, pSize);
         g.addColorStop(0, 'rgba(255, 255, 255, 1.0)');
-        g.addColorStop(0.6, 'rgba(242, 236, 248, 0.96)');
-        g.addColorStop(0.9, 'rgba(255, 255, 255, 0.85)');
-        g.addColorStop(1, 'rgba(220, 210, 225, 0.0)');
+        g.addColorStop(0.55, 'rgba(225, 222, 245, 0.88)');
+        g.addColorStop(0.88, 'rgba(255, 255, 255, 0.95)');
+        g.addColorStop(1, 'rgba(230, 230, 255, 0.0)');
         ctx.fillStyle = g;
         ctx.beginPath();
         ctx.arc(px, py, pSize, 0, Math.PI * 2);
         ctx.fill();
+
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.72)';
+        ctx.lineWidth = 2.2;
+        ctx.stroke();
       }
     }
-    const core = ctx.createRadialGradient(0, 0, 1, 0, 0, r * 0.22);
-    core.addColorStop(0, 'rgba(255, 255, 255, 1.0)');
-    core.addColorStop(1, 'rgba(235, 220, 235, 0.85)');
-    ctx.fillStyle = core;
-    ctx.beginPath();
-    ctx.arc(0, 0, r * 0.18, 0, Math.PI * 2);
-    ctx.fill();
+    drawCrystalStarCore(0, 0, r * 0.20);
     ctx.restore();
   }
 

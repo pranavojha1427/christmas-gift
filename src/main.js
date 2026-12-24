@@ -84,9 +84,9 @@ const composer = new EffectComposer(renderer);
 const renderPass = new RenderPass(scene, camera);
 const bloomPass = new UnrealBloomPass(
   new THREE.Vector2(window.innerWidth, window.innerHeight),
-  0.24,
-  0.44,
-  0.72
+  0.28,
+  0.46,
+  0.70
 );
 const outputPass = new OutputPass();
 composer.addPass(renderPass);
